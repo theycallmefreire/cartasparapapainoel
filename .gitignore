@@ -1,0 +1,19 @@
+# dependências e builds
+node_modules/
+dist/
+.wrangler/
+
+# segredos: nunca versionar
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Supabase local
+supabase/.branches/
+supabase/.temp/
+
+# sistema/editor
+.DS_Store
+.vscode/
+.idea/
