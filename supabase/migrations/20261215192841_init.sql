@@ -358,7 +358,24 @@ returns void language sql as $$
 $$;
 
 -- ---------------------------------------------------------------------
--- 7. Só o Worker (service_role) executa as funções
+-- 7. search_path fixo em todas as funções (recomendação de segurança do
+--    Supabase: impede que alguém "troque" uma tabela por outra de mesmo
+--    nome em outro schema). Tudo acima já usa public.<nome>.
+-- ---------------------------------------------------------------------
+do $$
+declare f record;
+begin
+  for f in
+    select p.oid::regprocedure as sig
+    from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+  loop
+    execute format('alter function %s set search_path = %L', f.sig, '');
+  end loop;
+end $$;
+
+-- ---------------------------------------------------------------------
+-- 8. Só o Worker (service_role) executa as funções
 -- ---------------------------------------------------------------------
 revoke execute on all functions in schema public from public, anon, authenticated;
 grant  execute on all functions in schema public to service_role;
