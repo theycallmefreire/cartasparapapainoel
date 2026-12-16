@@ -7,18 +7,18 @@ quem entra com GitHub ou Google escreve a sua. Site:
 ## Como funciona
 
 ```
-navegador ──► Cloudflare Pages (site estático, pasta web/)
+navegador ──► Cloudflare Worker (pasta worker/)
+    │           ├─ arquivos do site (web/dist), grátis e sem limite
+    │           ├─ /api/*       API: confere login + Turnstile
+    │           └─ /carta/<id>  página da carta com prévia para redes
+    │                 └──► Supabase Postgres (funções com as regras)
     │
-    ├──► Supabase Auth (login GitHub/Google, devolve um token)
-    │
-    └──► Cloudflare Worker (API, pasta worker/)
-              │  confere login + Turnstile
-              └──► Supabase Postgres (funções com as regras)
+    └──► Supabase Auth (login GitHub/Google, devolve um token)
 ```
 
 - O navegador **nunca** acessa as tabelas direto. RLS fica ligado sem
-  nenhuma política; só o Worker, com a chave `service_role`, chama as
-  funções do banco.
+  nenhuma política; só o Worker, com a chave secreta (`sb_secret_...`),
+  chama as funções do banco.
 - Limites, filtro de links/telefones e o encerramento (24/12 às 23:59,
   horário de Brasília) ficam **dentro do banco**, então não dá para
   burlar pelo navegador.
@@ -31,8 +31,9 @@ navegador ──► Cloudflare Pages (site estático, pasta web/)
 supabase/migrations/   tabelas, regras e funções do banco
 supabase/tests/        teste rápido das regras (roda e desfaz tudo)
 web/                   site (React + Vite)          — etapa 4
-worker/                API (Cloudflare Worker)      — etapa 3
-.env.example           nomes das variáveis, sem valores
+worker/                API + entrega do site (Cloudflare Worker)
+.env.example           variáveis do site, sem valores
+worker/.dev.vars.example  variáveis do Worker, sem valores
 ```
 
 ## Rodar o banco localmente
@@ -47,6 +48,21 @@ psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests
 ```
 
 No teste, cada linha marcada `-- esperado: ERRO ...` deve mostrar esse erro.
+
+## Rodar e testar a API (worker/)
+
+```bash
+cd worker
+npm install
+npm test               # testes da API, sem internet
+cp .dev.vars.example .dev.vars   # e preencha a chave secreta do Supabase
+npm run dev            # API em http://localhost:8787
+```
+
+Rotas: `GET /api/state`, `GET /api/geo`, `GET /api/letters`,
+`GET /api/letters/:id`, `POST /api/letters`, `POST /api/letters/:id/nice`,
+`GET /api/letters/:id/pix`, `POST /api/letters/:id/report`, `GET /api/me`,
+`PUT /api/me/nickname`, `GET /api/me/letters`, `DELETE /api/me/letters/:id`.
 
 ## Moderação (admin)
 

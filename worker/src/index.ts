@@ -1,0 +1,260 @@
+// API e site de cartasparapapainoel.com.br, num único Cloudflare Worker.
+//
+//   /api/*        API (este arquivo)
+//   /carta/<id>   página da carta, com a prévia para redes sociais
+//   o resto       arquivos do site (web/dist), entregues direto pela Cloudflare
+//
+// Toda regra de negócio (limites, encerramento, filtro de conteúdo) está nas
+// funções do banco. O Worker confere login e Turnstile, valida o formato dos
+// dados, chama o banco e guarda as leituras públicas em cache.
+
+import { requireUser } from './auth';
+import { CONTINENT_BY_COUNTRY } from './continents';
+import { sendScamAlert } from './email';
+import type { Env } from './env';
+import { HttpError, errorResponse, isUuid, json, optionalText, readJson } from './http';
+import { countryName, excerpt, injectMeta } from './og';
+import { pixCopiaECola } from './pix';
+import { rpc } from './supabase';
+import { verifyTurnstile } from './turnstile';
+
+const CONTINENTS = new Set(['AF', 'AN', 'AS', 'EU', 'NA', 'OC', 'SA']);
+const REPORT_REASONS = new Set(['golpe', 'ofensivo', 'dados_pessoais', 'outro']);
+const LIST_CACHE_SECONDS = 60;
+const STATE_CACHE_SECONDS = 30;
+
+interface LetterRow {
+  id: string;
+  body: string;
+  continent: string;
+  country: string;
+  city: string | null;
+  nickname: string;
+  nice_count: number;
+  has_pix: boolean;
+  created_at: string;
+}
+
+export default {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(req.url);
+    try {
+      if (url.pathname.startsWith('/api/')) return await handleApi(req, env, ctx, url);
+      if (url.pathname.startsWith('/carta/') && req.method === 'GET') return await letterPage(env, ctx, url);
+      return env.ASSETS.fetch(req);
+    } catch (e) {
+      if (e instanceof HttpError) return errorResponse(e);
+      console.error('erro inesperado', e);
+      return errorResponse(new HttpError(500, 'INTERNAL', 'Algo deu errado. Tente de novo.'));
+    }
+  },
+} satisfies ExportedHandler<Env>;
+
+// ---------------------------------------------------------------------------
+// Rotas da API
+// ---------------------------------------------------------------------------
+async function handleApi(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  const parts = url.pathname.replace(/\/+$/, '').split('/').slice(2); // tira "" e "api"
+  const method = req.method;
+  const [a, b, c] = parts;
+
+  // Público ---------------------------------------------------------------
+  if (a === 'state' && !b && method === 'GET') {
+    return cached(ctx, `${url.origin}/__cache/state`, STATE_CACHE_SECONDS, async () => {
+      const [row] = await rpc<Array<Record<string, unknown>>>(env, 'site_state');
+      return json(row, 200, publicCache(STATE_CACHE_SECONDS));
+    });
+  }
+
+  if (a === 'geo' && !b && method === 'GET') {
+    // País e cidade aproximados da conexão, só para pré-preencher o formulário.
+    const cf = (req as Request & { cf?: { country?: string; city?: string } }).cf;
+    const country = cf?.country && CONTINENT_BY_COUNTRY[cf.country] ? cf.country : null;
+    return json({ country, city: cf?.city ?? null });
+  }
+
+  if (a === 'letters' && !b && method === 'GET') return listLetters(env, ctx, url);
+  if (a === 'letters' && isUuid(b) && !c && method === 'GET') {
+    return cached(ctx, `${url.origin}/__cache/letter/${b.toLowerCase()}`, LIST_CACHE_SECONDS, async () => {
+      const row = await getLetter(env, b);
+      if (!row) throw new HttpError(404, 'NOT_FOUND', 'Carta não encontrada.');
+      return json(row, 200, publicCache(LIST_CACHE_SECONDS));
+    });
+  }
+
+  // Precisa de login --------------------------------------------------------
+  if (a === 'letters' && !b && method === 'POST') {
+    const user = await requireUser(req, env);
+    const input = await readJson(req);
+    await verifyTurnstile(input.turnstile_token, req.headers.get('CF-Connecting-IP'), env);
+
+    if (typeof input.body !== 'string') throw new HttpError(400, 'BODY_LENGTH', 'Escreva a sua carta.');
+    const country = typeof input.country === 'string' ? input.country.toUpperCase() : '';
+    const continent = CONTINENT_BY_COUNTRY[country];
+    if (!continent) throw new HttpError(400, 'BAD_COUNTRY', 'Escolha um país da lista.');
+
+    const id = await rpc<string>(env, 'create_letter', {
+      p_author: user,
+      p_body: input.body,
+      p_continent: continent,
+      p_country: country,
+      p_city: optionalText(input.city, 80, 'cidade'),
+      p_pix_key: optionalText(input.pix_key, 64, 'chave Pix'),
+    });
+    return json({ id }, 201);
+  }
+
+  if (a === 'letters' && isUuid(b) && c === 'nice' && method === 'POST') {
+    const user = await requireUser(req, env);
+    const niceCount = await rpc<number>(env, 'vote_nice', { p_letter: b, p_voter: user });
+    return json({ nice_count: niceCount });
+  }
+
+  if (a === 'letters' && isUuid(b) && c === 'pix' && method === 'GET') {
+    // A chave só sai daqui: para quem está logado e clicou no botão.
+    const user = await requireUser(req, env);
+    const key = await rpc<string>(env, 'get_pix', { p_letter: b, p_user: user });
+    return json({ pix_key: key, copia_e_cola: pixCopiaECola(key) });
+  }
+
+  if (a === 'letters' && isUuid(b) && c === 'report' && method === 'POST') {
+    const user = await requireUser(req, env);
+    const input = await readJson(req);
+    const reason = typeof input.reason === 'string' && REPORT_REASONS.has(input.reason) ? input.reason : 'golpe';
+    const isFirst = await rpc<boolean>(env, 'report_letter', { p_letter: b, p_reporter: user, p_reason: reason });
+    if (isFirst) ctx.waitUntil(sendScamAlert(env, b.toLowerCase(), reason));
+    return json({ ok: true });
+  }
+
+  if (a === 'me' && !b && method === 'GET') {
+    const user = await requireUser(req, env);
+    const [profile] = await rpc<Array<{ nickname: string; can_post: boolean }>>(env, 'get_profile', { p_user: user });
+    return json({ nickname: profile?.nickname ?? null, can_post: profile?.can_post ?? true });
+  }
+
+  if (a === 'me' && b === 'nickname' && !c && method === 'PUT') {
+    const user = await requireUser(req, env);
+    const input = await readJson(req);
+    if (typeof input.nickname !== 'string') throw new HttpError(400, 'NICKNAME_INVALID', 'Escolha um apelido.');
+    await rpc(env, 'set_nickname', { p_user: user, p_nickname: input.nickname });
+    return json({ nickname: input.nickname.trim() });
+  }
+
+  if (a === 'me' && b === 'letters' && !c && method === 'GET') {
+    const user = await requireUser(req, env);
+    return json(await rpc(env, 'my_letters', { p_user: user }));
+  }
+
+  if (a === 'me' && b === 'letters' && isUuid(c) && method === 'DELETE') {
+    const user = await requireUser(req, env);
+    const deleted = await rpc<boolean>(env, 'delete_my_letter', { p_letter: c, p_user: user });
+    if (!deleted) throw new HttpError(404, 'NOT_FOUND', 'Carta não encontrada.');
+    return json({ ok: true });
+  }
+
+  throw new HttpError(404, 'NO_ROUTE', 'Endereço não encontrado.');
+}
+
+// ---------------------------------------------------------------------------
+// Mural: valida os filtros e monta uma chave de cache normalizada, para que
+// "?pais=br" e "?country=BR" caiam na mesma entrada do cache.
+// ---------------------------------------------------------------------------
+async function listLetters(env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  const q = url.searchParams;
+  const continent = q.get('continent')?.toUpperCase() || null;
+  const country = q.get('country')?.toUpperCase() || null;
+  const city = optionalText(q.get('city'), 80, 'cidade');
+  const beforeAt = q.get('before_at') || null;
+  const beforeId = q.get('before_id') || null;
+
+  if (continent && !CONTINENTS.has(continent)) throw new HttpError(400, 'BAD_INPUT', 'Continente inválido.');
+  if (country && !CONTINENT_BY_COUNTRY[country]) throw new HttpError(400, 'BAD_INPUT', 'País inválido.');
+  if ((beforeAt === null) !== (beforeId === null)) throw new HttpError(400, 'BAD_INPUT', 'Paginação inválida.');
+  if (beforeAt && (Number.isNaN(Date.parse(beforeAt)) || !isUuid(beforeId))) {
+    throw new HttpError(400, 'BAD_INPUT', 'Paginação inválida.');
+  }
+
+  const key = new URL(`${url.origin}/__cache/letters`);
+  for (const [k, v] of Object.entries({ continent, country, city: city?.toLowerCase() ?? null, beforeAt, beforeId })) {
+    if (v) key.searchParams.set(k, v);
+  }
+
+  return cached(ctx, key.toString(), LIST_CACHE_SECONDS, async () => {
+    const rows = await rpc<LetterRow[]>(env, 'list_letters', {
+      p_continent: continent,
+      p_country: country,
+      p_city: city,
+      p_before_at: beforeAt,
+      p_before_id: beforeId,
+      p_limit: 30,
+    });
+    return json(rows, 200, publicCache(LIST_CACHE_SECONDS));
+  });
+}
+
+async function getLetter(env: Env, id: string): Promise<LetterRow | null> {
+  const rows = await rpc<LetterRow[]>(env, 'get_letter', { p_id: id });
+  return rows[0] ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// /carta/<id>: o mesmo index.html do site, com título e prévia desta carta.
+// Carta removida ou inexistente: mesma página, código 404 (o site mostra
+// "Carta não encontrada" e as redes param de exibir a prévia).
+// ---------------------------------------------------------------------------
+async function letterPage(env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
+  const id = url.pathname.split('/')[2] ?? '';
+  return cached(ctx, `${url.origin}/__cache/page/${id.toLowerCase()}`, LIST_CACHE_SECONDS, async () => {
+    const indexRes = await env.ASSETS.fetch(new Request(new URL('/', url)));
+    const html = await indexRes.text();
+    const row = isUuid(id) ? await getLetter(env, id) : null;
+
+    if (!row) {
+      return new Response(html, {
+        status: 404,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    }
+
+    const place = [row.city, countryName(row.country)].filter(Boolean).join(', ');
+    const page = injectMeta(html, {
+      title: `Carta de @${row.nickname}${place ? `, ${place}` : ''} para o Papai Noel`,
+      description: excerpt(row.body),
+      url: `${env.SITE_URL}/carta/${row.id}`,
+      image: `${env.SITE_URL}/og.png`,
+    });
+    return new Response(page, {
+      status: 200,
+      headers: { 'Content-Type': 'text/html; charset=utf-8', ...publicCache(LIST_CACHE_SECONDS) },
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Cache da Cloudflare: guarda respostas públicas por alguns segundos em cada
+// data center. Mil pessoas abrindo o mural no mesmo minuto = 1 consulta ao banco.
+// ---------------------------------------------------------------------------
+function publicCache(seconds: number): Record<string, string> {
+  return { 'Cache-Control': `public, max-age=${seconds}` };
+}
+
+async function cached(
+  ctx: ExecutionContext,
+  key: string,
+  seconds: number,
+  produce: () => Promise<Response>,
+): Promise<Response> {
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  const cacheKey = new Request(key);
+  if (cache) {
+    const hit = await cache.match(cacheKey);
+    if (hit) return hit;
+  }
+  const res = await produce();
+  if (cache && res.status === 200) {
+    const copy = new Response(res.clone().body, res);
+    copy.headers.set('Cache-Control', `public, max-age=${seconds}`);
+    ctx.waitUntil(cache.put(cacheKey, copy));
+  }
+  return res;
+}

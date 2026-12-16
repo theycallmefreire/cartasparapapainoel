@@ -1,0 +1,13 @@
+# Copie para .dev.vars (ignorado pelo git) para rodar `npm run dev` no seu computador.
+# Pegue a chave secreta em: https://supabase.com/dashboard/project/uuqdeziesinqmoruqoas/settings/api-keys
+SUPABASE_SECRET_KEY=
+
+# Chave de TESTE oficial da Cloudflare: aceita qualquer token. Em produção use a sua.
+TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA
+
+# Opcional no desenvolvimento: sem isso, o alerta de golpe só aparece no log.
+RESEND_API_KEY=
+SCAM_ALERT_EMAIL=
+
+# No seu computador o site roda em localhost
+SITE_URL=http://localhost:8787

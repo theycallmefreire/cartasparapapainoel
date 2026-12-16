@@ -1,0 +1,31 @@
+{
+  // Configuração do Worker. Valores PÚBLICOS ficam aqui em "vars".
+  // SEGREDOS são cadastrados com `npx wrangler secret put NOME`:
+  //   SUPABASE_SECRET_KEY, TURNSTILE_SECRET_KEY, RESEND_API_KEY, SCAM_ALERT_EMAIL
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cartasparapapainoel",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+
+  // O site (gerado pelo Vite em web/dist) sai daqui, sem custo por acesso.
+  // /api/* e /carta/* passam primeiro pelo Worker.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/carta/*"]
+  },
+
+  "vars": {
+    "SUPABASE_URL": "https://uuqdeziesinqmoruqoas.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_SmP09ZbPPU85Sa6ZGtRY4g_CQazSMt8",
+    "SITE_URL": "https://cartasparapapainoel.com.br",
+    "ALERT_FROM_EMAIL": "Cartas para o Papai Noel <alertas@cartasparapapainoel.com.br>"
+  },
+
+  // Liga o Worker ao domínio. Só funciona depois que o domínio estiver
+  // "Active" na sua conta da Cloudflare.
+  "routes": [{ "pattern": "cartasparapapainoel.com.br", "custom_domain": true }],
+
+  "observability": { "enabled": true }
+}
