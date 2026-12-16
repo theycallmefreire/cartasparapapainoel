@@ -30,7 +30,7 @@ navegador ──► Cloudflare Worker (pasta worker/)
 ```
 supabase/migrations/   tabelas, regras e funções do banco
 supabase/tests/        teste rápido das regras (roda e desfaz tudo)
-web/                   site (React + Vite)          — etapa 4
+web/                   site (React + Vite)
 worker/                API + entrega do site (Cloudflare Worker)
 .env.example           variáveis do site, sem valores
 worker/.dev.vars.example  variáveis do Worker, sem valores
@@ -48,6 +48,34 @@ psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests
 ```
 
 No teste, cada linha marcada `-- esperado: ERRO ...` deve mostrar esse erro.
+
+## Rodar o site no seu computador
+
+São dois terminais: um para a API (Worker) e outro para o site (Vite).
+
+```bash
+# terminal 1: API em http://localhost:8787
+cd worker
+npm install
+cp .dev.vars.example .dev.vars   # e preencha a chave secreta do Supabase
+npm run dev
+
+# terminal 2: site em http://localhost:5173 (as chamadas /api vão para o terminal 1)
+cd web
+npm install
+npm run dev
+```
+
+## Publicar
+
+```bash
+cd worker
+npm run deploy    # monta o site (web/dist) e publica o Worker com ele
+```
+
+Antes da primeira publicação, cadastre os segredos (cada comando pede o valor):
+`npx wrangler secret put SUPABASE_SECRET_KEY`, `TURNSTILE_SECRET_KEY`,
+`RESEND_API_KEY` e `SCAM_ALERT_EMAIL`.
 
 ## Rodar e testar a API (worker/)
 

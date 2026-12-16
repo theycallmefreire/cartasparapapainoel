@@ -207,7 +207,19 @@ async function letterPage(env: Env, ctx: ExecutionContext, url: URL): Promise<Re
   return cached(ctx, `${url.origin}/__cache/page/${id.toLowerCase()}`, LIST_CACHE_SECONDS, async () => {
     const indexRes = await env.ASSETS.fetch(new Request(new URL('/', url)));
     const html = await indexRes.text();
-    const row = isUuid(id) ? await getLetter(env, id) : null;
+
+    let row: LetterRow | null = null;
+    try {
+      row = isUuid(id) ? await getLetter(env, id) : null;
+    } catch (e) {
+      // Banco fora do ar: entrega o site mesmo assim (sem a prévia desta
+      // carta); a própria página tenta carregar a carta de novo.
+      console.error('prévia da carta indisponível', e);
+      return new Response(html, {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+      });
+    }
 
     if (!row) {
       return new Response(html, {

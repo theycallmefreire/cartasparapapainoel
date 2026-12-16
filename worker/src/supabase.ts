@@ -26,15 +26,21 @@ const DB_ERRORS: Record<string, [number, string]> = {
  * JWT e são recusadas no `Authorization`).
  */
 export async function rpc<T>(env: Env, fn: string, args: Record<string, unknown> = {}): Promise<T> {
-  const res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/${fn}`, {
-    method: 'POST',
-    headers: {
-      apikey: env.SUPABASE_SECRET_KEY,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify(args),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${env.SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: {
+        apikey: env.SUPABASE_SECRET_KEY,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(args),
+    });
+  } catch (e) {
+    console.error(`rpc ${fn}: sem conexão com o banco`, e);
+    throw new HttpError(502, 'UPSTREAM', 'Não deu para falar com o banco agora. Tente de novo.');
+  }
   const text = await res.text();
   if (!res.ok) {
     let message = '';

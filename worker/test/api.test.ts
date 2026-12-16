@@ -134,6 +134,15 @@ describe('Leitura pública', () => {
     expect(h.get('Authorization')).toBeNull();
   });
 
+  it('banco inalcançável: 502 com mensagem clara', async () => {
+    rpcHandler = () => {
+      throw new TypeError('fetch failed');
+    };
+    const res = await call('/api/state');
+    expect(res.status).toBe(502);
+    expect(((await res.json()) as any).error).toBe('UPSTREAM');
+  });
+
   it('recusa país inexistente e paginação pela metade', async () => {
     expect((await call('/api/letters?country=XX')).status).toBe(400);
     expect((await call('/api/letters?before_at=2026-12-20T00:00:00Z')).status).toBe(400);
@@ -269,6 +278,13 @@ describe('Página /carta/<id>', () => {
     rpcHandler = () => ({ body: [] });
     const res = await call(`/carta/${LETTER_ID}`);
     expect(res.status).toBe(404);
+    expect(await res.text()).toContain('<div id="root">');
+  });
+
+  it('banco fora do ar: entrega o site mesmo assim', async () => {
+    rpcHandler = () => ({ status: 503, body: { message: 'upstream down' } });
+    const res = await call(`/carta/${LETTER_ID}`);
+    expect(res.status).toBe(200);
     expect(await res.text()).toContain('<div id="root">');
   });
 
