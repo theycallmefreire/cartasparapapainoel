@@ -7,8 +7,8 @@ export const SUPABASE_URL =
 export const SUPABASE_PUBLISHABLE_KEY =
   import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? 'sb_publishable_SmP09ZbPPU85Sa6ZGtRY4g_CQazSMt8';
 
-/** Chave de TESTE oficial da Cloudflare (sempre passa). Em produção, use a sua. */
-export const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '1x00000000000000000000AA';
+/** Site Key do Turnstile (pública). Para testar com a chave de teste da Cloudflare, use 1x00000000000000000000AA. */
+export const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '0x4AAAAAAG3HF0HeXfXUuSz3';
 
 export const CONTACT_EMAIL = 'cartasparapapainoel-suporte@googlegroups.com';
 export const REPO_URL = 'https://github.com/theycallmefreire/cartasparapapainoel';
