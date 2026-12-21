@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useLocation } from 'wouter';
 import { ApiError, api } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { forgetSent, rememberDeleted } from '../lib/just-sent';
 import { Modal } from './Modal';
 
 // ---------------------------------------------------------------------------
@@ -216,6 +218,87 @@ export function ReportDialog({ letterId, onClose }: { letterId: string | null; o
           </button>
         </form>
       )}
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Apagar a própria carta: pede o motivo (texto livre, só a equipe vê),
+// apaga e leva direto para escrever outra. Fechar a janela cancela.
+// ---------------------------------------------------------------------------
+const REASON_MAX = 500;
+
+export function DeleteLetterDialog({ letterId, onClose }: { letterId: string | null; onClose: () => void }) {
+  const [, navigate] = useLocation();
+  const { refreshMine, site } = useApp();
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canWrite = !site?.is_closed;
+
+  useEffect(() => {
+    setReason('');
+    setError(null);
+    setBusy(false);
+  }, [letterId]);
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!letterId || !reason.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteLetter(letterId, reason.trim());
+    } catch (err) {
+      // 404: a carta já não existe (apagada em outra aba, por exemplo). Segue como apagada.
+      if (!(err instanceof ApiError && err.status === 404)) {
+        setError(err instanceof ApiError ? err.message : 'Não deu para apagar. Tente de novo.');
+        setBusy(false);
+        return;
+      }
+    }
+    rememberDeleted(letterId);
+    forgetSent();
+    const left = (await refreshMine()).filter((l) => l.id !== letterId && l.status !== 'removed');
+    onClose();
+    // Sem outra carta: vai direto escrever a nova. (Contas antigas podem ter mais de uma.)
+    navigate(canWrite && left.length === 0 ? '/escrever' : '/minhas-cartas');
+  };
+
+  return (
+    <Modal open={letterId !== null} onClose={onClose} title="Apagar a minha carta" dismissable={!busy}>
+      <form onSubmit={submit} className="stack">
+        <p>
+          A carta sai do mural e os "bonzinhos" dela se perdem. Não dá para desfazer.
+          {canWrite && ' Depois você já pode escrever outra.'}
+        </p>
+        <label className="field">
+          <span>Por que você quer apagar?</span>
+          <textarea
+            className="reason-input"
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            maxLength={REASON_MAX}
+            rows={3}
+            required
+            placeholder="Ex.: quero escrever de outro jeito"
+          />
+          <small>Só a equipe do site lê a sua resposta.</small>
+        </label>
+        {error && (
+          <p className="error" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="share">
+          <button className="button button-red" disabled={busy || !reason.trim()}>
+            {busy ? 'Apagando…' : canWrite ? 'Apagar e escrever outra' : 'Apagar carta'}
+          </button>
+          <button type="button" className="button button-light" onClick={onClose} disabled={busy}>
+            Cancelar
+          </button>
+        </div>
+      </form>
     </Modal>
   );
 }

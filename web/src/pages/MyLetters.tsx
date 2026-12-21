@@ -1,24 +1,26 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'wouter';
+import { DeleteLetterDialog } from '../components/Dialogs';
 import { PageTitle } from '../components/Layout';
 import { Postmark } from '../components/Postmark';
-import { ApiError, api, type MyLetter } from '../lib/api';
+import type { MyLetter } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CONTACT_EMAIL } from '../lib/config';
+import { fontClass } from '../lib/fonts';
 import { niceLine, santaReply } from '../lib/santa';
 
 export function MyLetters() {
-  const { session, ready, askLogin, site } = useApp();
-  const [letters, setLetters] = useState<MyLetter[] | null>(null);
+  const { session, ready, askLogin, site, mine, refreshMine } = useApp();
+  const [deleting, setDeleting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // A lista vem do mesmo lugar que o resto do site usa (cabeçalho, "escrever"),
+  // então some daqui assim que uma carta é apagada.
+  const letters: MyLetter[] | null = mine;
 
   useEffect(() => {
     if (!session) return;
-    api
-      .myLetters()
-      .then(setLetters)
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Não deu para carregar suas cartas.'));
-  }, [session]);
+    refreshMine().catch(() => setError('Não deu para carregar suas cartas.'));
+  }, [session, refreshMine]);
 
   if (!ready) return <p className="loading page-message">Carregando…</p>;
   if (!session) {
@@ -33,16 +35,6 @@ export function MyLetters() {
       </section>
     );
   }
-
-  const remove = async (id: string) => {
-    if (!confirm('Apagar esta carta? Não dá para desfazer.')) return;
-    try {
-      await api.deleteLetter(id);
-      setLetters((ls) => ls?.filter((l) => l.id !== id) ?? null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Não deu para apagar.');
-    }
-  };
 
   return (
     <section className="mine">
@@ -63,10 +55,11 @@ export function MyLetters() {
 
       <ul className="mine-list">
         {letters?.map((l) => (
-          <li key={l.id} className="paper">
+          <li key={l.id} className={`paper ${fontClass(l.font)}`}>
             <div className="paper-mark">
               <Postmark city={l.city} country={l.country} date={l.created_at} size={72} />
             </div>
+            <h2 className="letter-title">{l.title}</h2>
             <p className="handwriting">{l.body}</p>
 
             {l.status === 'removed' && (
@@ -88,13 +81,16 @@ export function MyLetters() {
             <div className="letter-footer">
               {l.status === 'published' && <Link href={`/carta/${l.id}`}>Abrir carta</Link>}
               <span className="muted">{l.nice_count.toLocaleString('pt-BR')} bonzinho(s)</span>
-              <button type="button" className="text-button quiet" onClick={() => void remove(l.id)}>
-                Apagar
-              </button>
+              {l.status !== 'removed' && (
+                <button type="button" className="text-button quiet" onClick={() => setDeleting(l.id)}>
+                  Apagar carta
+                </button>
+              )}
             </div>
           </li>
         ))}
       </ul>
+      <DeleteLetterDialog letterId={deleting} onClose={() => setDeleting(null)} />
       <p className="fine">Para apagar sua conta e todos os dados, escreva para {CONTACT_EMAIL}.</p>
     </section>
   );

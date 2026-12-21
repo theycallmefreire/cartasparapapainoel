@@ -29,7 +29,7 @@ navegador ──► Cloudflare Worker (pasta worker/)
 
 ```
 supabase/migrations/   tabelas, regras e funções do banco
-supabase/tests/        teste rápido das regras (roda e desfaz tudo)
+supabase/tests/        testes das regras do banco (roda e desfaz tudo)
 web/                   site (React + Vite)
 worker/                API + entrega do site (Cloudflare Worker)
 .env.example           variáveis do site, sem valores
@@ -44,10 +44,11 @@ Precisa de [Docker](https://docs.docker.com/get-docker/) e da
 ```bash
 supabase init        # só na primeira vez; responda "N" para as perguntas
 supabase start       # sobe Postgres + Auth locais e aplica as migrations
-psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/smoke.sql
+psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -f supabase/tests/regras.sql
 ```
 
-No teste, cada linha marcada `-- esperado: ERRO ...` deve mostrar esse erro.
+O teste para no primeiro erro (`FALHOU: ...`); se tudo der certo, termina com
+`TODOS OS TESTES PASSARAM`.
 
 ## Rodar o site no seu computador
 
@@ -76,6 +77,16 @@ npm run deploy    # monta o site (web/dist) e publica o Worker com ele
 Antes da primeira publicação, cadastre os segredos (cada comando pede o valor):
 `npx wrangler secret put SUPABASE_SECRET_KEY`, `TURNSTILE_SECRET_KEY`,
 `RESEND_API_KEY` e `SCAM_ALERT_EMAIL`.
+
+## Testes
+
+São três conjuntos, do mais rápido ao mais completo:
+
+| Comando | O que testa |
+|---|---|
+| `cd worker` e `npm test` | A API (Worker) sem internet: login, escrever, uma carta por pessoa, apagar com motivo, limpeza do cache ao apagar/escrever, Pix, denúncia, página `/carta/<id>`. |
+| `cd web` e `npm run test:e2e` | O site num navegador de verdade, clicando como uma pessoa, contra uma API de teste (`web/e2e/mock-api.mjs`): mural, escrever com título e letra, X do aviso, uma carta só, apagar pela página / por "Minhas cartas" / por "Você já mandou", cancelar, conta com 2 cartas, cache atrasado, 24/12. Na primeira vez rode `npx playwright install chromium`. |
+| `supabase/tests/regras.sql` | As regras dentro do banco (veja "Rodar o banco localmente"). |
 
 ## Rodar e testar a API (worker/)
 

@@ -2,7 +2,9 @@ import { supabase } from './supabase';
 
 export interface Letter {
   id: string;
+  title: string;
   body: string;
+  font: string;
   continent: string;
   country: string;
   city: string | null;
@@ -14,7 +16,9 @@ export interface Letter {
 
 export interface MyLetter {
   id: string;
+  title: string;
   body: string;
+  font: string;
   city: string | null;
   country: string;
   status: 'published' | 'hidden' | 'removed';
@@ -96,7 +100,7 @@ export const api = {
   },
   letter: (id: string) => request<Letter>(`/letters/${id}`),
 
-  createLetter: (input: { body: string; country: string; city: string; pix_key: string; turnstile_token: string }) =>
+  createLetter: (input: { title: string; font: string; body: string; country: string; city: string; pix_key: string; turnstile_token: string }) =>
     request<{ id: string }>('/letters', { method: 'POST', body: input, auth: true }),
   nice: (id: string) => request<{ nice_count: number }>(`/letters/${id}/nice`, { method: 'POST', auth: true }),
   pix: (id: string) => request<{ pix_key: string; copia_e_cola: string }>(`/letters/${id}/pix`, { auth: true }),
@@ -107,5 +111,6 @@ export const api = {
   setNickname: (nickname: string) =>
     request<{ nickname: string }>('/me/nickname', { method: 'PUT', body: { nickname }, auth: true }),
   myLetters: () => request<MyLetter[]>('/me/letters', { auth: true }),
-  deleteLetter: (id: string) => request<{ ok: true }>(`/me/letters/${id}`, { method: 'DELETE', auth: true }),
+  deleteLetter: (id: string, reason: string) =>
+    request<{ ok: true }>(`/me/letters/${id}`, { method: 'DELETE', body: { reason }, auth: true }),
 };

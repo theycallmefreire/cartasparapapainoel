@@ -1,17 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useLocation } from 'wouter';
+import { DeleteLetterDialog } from '../components/Dialogs';
+import { GiftNote } from '../components/GiftNote';
 import { PageTitle } from '../components/Layout';
 import { Turnstile } from '../components/Turnstile';
 import { ApiError, api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CLOSES_LABEL } from '../lib/config';
+import { FONTS, fontClass, type FontId } from '../lib/fonts';
 import { countries } from '../lib/places';
 
 const MAX = 500;
+const TITLE_MAX = 60;
 const PIX_RANDOM = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function WritePage() {
-  const { site, session, profile, ready, askLogin } = useApp();
+  const { site, session, profile, ready, askLogin, mine } = useApp();
+  const existing = mine?.find((l) => l.status !== 'removed');
+  const [deleting, setDeleting] = useState(false);
 
   if (site?.is_closed) {
     return (
@@ -50,11 +56,35 @@ export function WritePage() {
       </section>
     );
   }
+  if (mine === null) return <p className="loading page-message">Carregando…</p>;
+  if (existing) {
+    return (
+      <section className="page-message">
+        <PageTitle title="Escrever carta" />
+        <h1>Você já mandou a sua carta</h1>
+        <p>Cada pessoa escreve uma carta por Natal. Para mudar alguma coisa, apague a sua e escreva de novo.</p>
+        <div className="share">
+          {existing.status === 'published' && (
+            <Link href={`/carta/${existing.id}`} className="button button-red">
+              Ver a minha carta
+            </Link>
+          )}
+          <button type="button" className="button button-light" onClick={() => setDeleting(true)}>
+            Apagar e escrever outra
+          </button>
+        </div>
+        <DeleteLetterDialog letterId={deleting ? existing.id : null} onClose={() => setDeleting(false)} />
+      </section>
+    );
+  }
   return <WriteForm />;
 }
 
 function WriteForm() {
   const [, navigate] = useLocation();
+  const { refreshMine } = useApp();
+  const [title, setTitle] = useState('');
+  const [font, setFont] = useState<FontId>('caveat');
   const [body, setBody] = useState('');
   const [country, setCountry] = useState('');
   const [city, setCity] = useState('');
@@ -87,15 +117,19 @@ function WriteForm() {
     setBusy(true);
     try {
       const { id } = await api.createLetter({
+        title: title.trim(),
+        font,
         body,
         country,
         city,
         pix_key: wantsPix ? pix.trim() : '',
         turnstile_token: token,
       });
+      await refreshMine();
       navigate(`/carta/${id}?enviada=1`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Não deu para enviar. Tente de novo.');
+      if (err instanceof ApiError && err.code === 'SEASON_LIMIT') void refreshMine();
       // cada confirmação anti-robô vale uma vez: gera outra
       setToken(null);
       setTurnstileKey((k) => k + 1);
@@ -107,10 +141,47 @@ function WriteForm() {
   return (
     <section className="write">
       <PageTitle title="Escrever carta" />
-      <form className="airmail-paper" onSubmit={submit}>
+      <form className={`airmail-paper ${fontClass(font)}`} onSubmit={submit}>
         <h1>Sua carta</h1>
+        <GiftNote />
+
+        <fieldset className="font-picker">
+          <legend>Escolha a letra</legend>
+          <div className="font-options">
+            {FONTS.map((f) => (
+              <label key={f.id} className={`font-option ${fontClass(f.id)}`}>
+                <input
+                  type="radio"
+                  name="letra"
+                  value={f.id}
+                  checked={font === f.id}
+                  onChange={() => setFont(f.id)}
+                />
+                <span className="font-sample" aria-hidden="true">
+                  Papai Noel
+                </span>
+                <span className="font-name">{f.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
         <label className="field">
-          <span className="sr-only">Texto da carta</span>
+          <span>Título</span>
+          <input
+            className="title-input"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            maxLength={TITLE_MAX}
+            placeholder="Uma bicicleta vermelha"
+            required
+            aria-describedby="titulo-dica"
+          />
+          <small id="titulo-dica">É o que aparece no mural com a carta fechada. Até {TITLE_MAX} caracteres.</small>
+        </label>
+
+        <label className="field">
+          <span>Carta</span>
           <textarea
             className="handwriting"
             value={body}
@@ -126,6 +197,7 @@ function WriteForm() {
         </p>
         <p id="aviso" className="warning">
           Não escreva nome completo, endereço, escola, telefone nem links. Cartas com telefone, e-mail ou link são recusadas.
+          Cada pessoa manda uma carta só, então escreva com calma.
         </p>
 
         <div className="row">
@@ -177,7 +249,7 @@ function WriteForm() {
             {error}
           </p>
         )}
-        <button className="button button-red button-big" disabled={busy || left < 0 || !body.trim() || !country}>
+        <button className="button button-red button-big" disabled={busy || left < 0 || !body.trim() || !title.trim() || !country}>
           {busy ? 'Enviando…' : 'Enviar carta'}
         </button>
       </form>

@@ -11,7 +11,11 @@ export const SUPABASE_PUBLISHABLE_KEY =
 export const TURNSTILE_SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY ?? '0x4AAAAAAG3HF0HeXfXUuSz3';
 
 export const CONTACT_EMAIL = 'cartasparapapainoel-suporte@googlegroups.com';
-export const REPO_URL = 'https://github.com/theycallmefreire/cartasparapapainoel';
+export const REPO_OWNER = 'theycallmefreire';
+export const REPO_URL = `https://github.com/${REPO_OWNER}/cartasparapapainoel`;
 
 /** Datas no horário de Brasília. A trava de verdade fica no banco. */
 export const CLOSES_LABEL = '24 de dezembro, às 23:59 (horário de Brasília)';
+
+/** Meia-noite de 25/12 em Brasília: fim da contagem regressiva. */
+export const CHRISTMAS_AT = Date.parse('2026-12-25T00:00:00-03:00');

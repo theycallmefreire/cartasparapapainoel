@@ -20,12 +20,15 @@ import { verifyTurnstile } from './turnstile';
 
 const CONTINENTS = new Set(['AF', 'AN', 'AS', 'EU', 'NA', 'OC', 'SA']);
 const REPORT_REASONS = new Set(['golpe', 'ofensivo', 'dados_pessoais', 'outro']);
-const LIST_CACHE_SECONDS = 60;
+const FONTS = new Set(['caveat', 'kalam', 'dancing', 'maquina', 'patrick', 'natal']);
+const LIST_CACHE_SECONDS = 30;
 const STATE_CACHE_SECONDS = 30;
 
 interface LetterRow {
   id: string;
+  title: string;
   body: string;
+  font: string;
   continent: string;
   country: string;
   city: string | null;
@@ -88,19 +91,27 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext, url: URL
     const input = await readJson(req);
     await verifyTurnstile(input.turnstile_token, req.headers.get('CF-Connecting-IP'), env);
 
+    if (typeof input.title !== 'string' || !input.title.trim()) {
+      throw new HttpError(400, 'TITLE_LENGTH', 'Dê um título para a sua carta.');
+    }
     if (typeof input.body !== 'string') throw new HttpError(400, 'BODY_LENGTH', 'Escreva a sua carta.');
+    const font = typeof input.font === 'string' && FONTS.has(input.font) ? input.font : 'caveat';
     const country = typeof input.country === 'string' ? input.country.toUpperCase() : '';
     const continent = CONTINENT_BY_COUNTRY[country];
     if (!continent) throw new HttpError(400, 'BAD_COUNTRY', 'Escolha um país da lista.');
 
     const id = await rpc<string>(env, 'create_letter', {
       p_author: user,
+      p_title: input.title,
       p_body: input.body,
+      p_font: font,
       p_continent: continent,
       p_country: country,
       p_city: optionalText(input.city, 80, 'cidade'),
       p_pix_key: optionalText(input.pix_key, 64, 'chave Pix'),
     });
+    // a carta nova aparece no mural na hora (neste data center), sem esperar o cache vencer
+    ctx.waitUntil(purgeLetter(url.origin, id, { continent, country, city: optionalText(input.city, 80, 'cidade') }));
     return json({ id }, 201);
   }
 
@@ -147,8 +158,14 @@ async function handleApi(req: Request, env: Env, ctx: ExecutionContext, url: URL
 
   if (a === 'me' && b === 'letters' && isUuid(c) && method === 'DELETE') {
     const user = await requireUser(req, env);
-    const deleted = await rpc<boolean>(env, 'delete_my_letter', { p_letter: c, p_user: user });
+    const input = await readJson(req);
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!reason) throw new HttpError(400, 'REASON_LENGTH', 'Conte por que você quer apagar a carta.');
+    // guarda onde a carta estava, para tirar do cache os murais em que ela aparecia
+    const before = await getLetter(env, c).catch(() => null);
+    const deleted = await rpc<boolean>(env, 'delete_my_letter', { p_letter: c, p_user: user, p_reason: reason });
     if (!deleted) throw new HttpError(404, 'NOT_FOUND', 'Carta não encontrada.');
+    await purgeLetter(url.origin, c, before ?? {});
     return json({ ok: true });
   }
 
@@ -174,12 +191,9 @@ async function listLetters(env: Env, ctx: ExecutionContext, url: URL): Promise<R
     throw new HttpError(400, 'BAD_INPUT', 'Paginação inválida.');
   }
 
-  const key = new URL(`${url.origin}/__cache/letters`);
-  for (const [k, v] of Object.entries({ continent, country, city: city?.toLowerCase() ?? null, beforeAt, beforeId })) {
-    if (v) key.searchParams.set(k, v);
-  }
+  const key = listCacheKey(url.origin, { continent, country, city, beforeAt, beforeId });
 
-  return cached(ctx, key.toString(), LIST_CACHE_SECONDS, async () => {
+  return cached(ctx, key, LIST_CACHE_SECONDS, async () => {
     const rows = await rpc<LetterRow[]>(env, 'list_letters', {
       p_continent: continent,
       p_country: country,
@@ -190,6 +204,44 @@ async function listLetters(env: Env, ctx: ExecutionContext, url: URL): Promise<R
     });
     return json(rows, 200, publicCache(LIST_CACHE_SECONDS));
   });
+}
+
+function listCacheKey(
+  origin: string,
+  f: { continent?: string | null; country?: string | null; city?: string | null; beforeAt?: string | null; beforeId?: string | null },
+): string {
+  const key = new URL(`${origin}/__cache/letters`);
+  const parts = {
+    continent: f.continent?.toUpperCase() ?? null,
+    country: f.country?.toUpperCase() ?? null,
+    city: f.city?.trim().toLowerCase() || null,
+    beforeAt: f.beforeAt ?? null,
+    beforeId: f.beforeId ?? null,
+  };
+  for (const [k, v] of Object.entries(parts)) if (v) key.searchParams.set(k, v);
+  return key.toString();
+}
+
+/**
+ * Tira do cache (deste data center) tudo que mostra esta carta: a própria
+ * carta, a página dela e a primeira página de cada mural filtrado em que ela
+ * aparece (sem filtro, por continente, país, cidade e as combinações).
+ */
+export async function purgeLetter(
+  origin: string,
+  id: string,
+  place: { continent?: string | null; country?: string | null; city?: string | null },
+): Promise<void> {
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (!cache) return;
+  const keys = [`${origin}/__cache/letter/${id.toLowerCase()}`, `${origin}/__cache/page/${id.toLowerCase()}`];
+  const options = [place.continent, place.country, place.city];
+  for (let mask = 0; mask < 8; mask++) {
+    const [continent, country, city] = options.map((v, i) => (mask & (1 << i) ? v : null));
+    if ([continent, country, city].some((v, i) => mask & (1 << i) && !v)) continue;
+    keys.push(listCacheKey(origin, { continent, country, city }));
+  }
+  await Promise.all(keys.map((k) => cache.delete(new Request(k)).catch(() => false)));
 }
 
 async function getLetter(env: Env, id: string): Promise<LetterRow | null> {
@@ -230,7 +282,7 @@ async function letterPage(env: Env, ctx: ExecutionContext, url: URL): Promise<Re
 
     const place = [row.city, countryName(row.country)].filter(Boolean).join(', ');
     const page = injectMeta(html, {
-      title: `Carta de @${row.nickname}${place ? `, ${place}` : ''} para o Papai Noel`,
+      title: `${row.title}: carta de @${row.nickname}${place ? `, ${place}` : ''} para o Papai Noel`,
       description: excerpt(row.body),
       url: `${env.SITE_URL}/carta/${row.id}`,
       image: `${env.SITE_URL}/og.png`,
@@ -260,7 +312,7 @@ async function cached(
   const cacheKey = new Request(key);
   if (cache) {
     const hit = await cache.match(cacheKey);
-    if (hit) return hit;
+    if (hit) return forBrowser(hit);
   }
   const res = await produce();
   if (cache && res.status === 200) {
@@ -268,5 +320,14 @@ async function cached(
     copy.headers.set('Cache-Control', `public, max-age=${seconds}`);
     ctx.waitUntil(cache.put(cacheKey, copy));
   }
-  return res;
+  return forBrowser(res);
+}
+
+// O cache fica só na Cloudflare (que dá para limpar ao apagar uma carta).
+// O navegador sempre pergunta de novo, para não mostrar carta já apagada.
+function forBrowser(res: Response): Response {
+  if (res.headers.get('Cache-Control') === 'no-store') return res;
+  const out = new Response(res.body, res);
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
 }

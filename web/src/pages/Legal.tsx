@@ -28,7 +28,7 @@ export function Terms() {
         <li>Cartas de até 500 caracteres, públicas para qualquer pessoa ler e compartilhar.</li>
         <li>Nada de nome completo, endereço, escola, telefone, e-mail ou links. O site recusa telefones, e-mails e links.</li>
         <li>Nada ofensivo, violento, sexual, discriminatório ou que engane outras pessoas.</li>
-        <li>Até 3 cartas por dia e 10 por temporada, por conta.</li>
+        <li>Uma carta por conta neste Natal. Para mudar a sua, apague (o site pede um motivo) e escreva de novo.</li>
       </ul>
 
       <h2>Pix</h2>
@@ -70,7 +70,7 @@ export function Privacy() {
           site. Não guardamos senha.
         </li>
         <li>
-          <strong>O que você escreve:</strong> apelido, texto das cartas, país e cidade que você escolheu, e a chave Pix
+          <strong>O que você escreve:</strong> apelido, título, letra escolhida e texto da carta, país e cidade que você escolheu, e a chave Pix
           aleatória, se você informar.
         </li>
         <li>
@@ -81,7 +81,7 @@ export function Privacy() {
 
       <h2>O que é público</h2>
       <p>
-        Apelido, texto da carta, país, cidade, data e número de "bonzinhos". A chave Pix aparece só para quem estiver
+        Apelido, título e texto da carta, país, cidade, data e número de "bonzinhos". A chave Pix aparece só para quem estiver
         logado e clicar em "Ajudar com Pix".
       </p>
 
@@ -95,12 +95,14 @@ export function Privacy() {
       <h2>Quem processa os dados</h2>
       <p>
         Supabase (banco de dados e login), Cloudflare (hospedagem e verificação anti-robô) e Resend (e-mail de alerta de
-        denúncias para a equipe). GitHub e Google fazem o seu login.
+        denúncias para a equipe). GitHub e Google fazem o seu login. A página "Sobre nós" carrega a foto e os dados públicos do perfil do criador
+        direto do GitHub.
       </p>
 
       <h2>Seus direitos</h2>
       <p>
-        Você pode apagar suas cartas a qualquer momento em "Minhas cartas". Para apagar sua conta e todos os dados, ou
+        Você pode apagar sua carta a qualquer momento em "Minhas cartas". O site pergunta o motivo; a resposta fica guardada
+        só para a equipe entender o que melhorar. Para apagar sua conta e todos os dados, ou
         pedir uma cópia deles, escreva para {CONTACT_EMAIL}.
       </p>
     </article>

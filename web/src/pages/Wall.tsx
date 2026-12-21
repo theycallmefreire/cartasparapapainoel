@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
+import { Countdown } from '../components/Countdown';
 import { LetterCard } from '../components/LetterCard';
 import { Postmark } from '../components/Postmark';
 import { PageTitle } from '../components/Layout';
 import { ApiError, api, type Letter, type WallFilters } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { recentlySent, wasDeleted } from '../lib/just-sent';
 import { CONTINENTS, continentOf, countries, countryName } from '../lib/places';
 import { useLetterActions } from '../lib/use-actions';
 
@@ -26,11 +28,19 @@ function placeLabel(f: WallFilters): string | null {
   return null;
 }
 
+function matches(l: Letter, f: WallFilters): boolean {
+  if (f.continent && l.continent !== f.continent) return false;
+  if (f.country && l.country !== f.country) return false;
+  if (f.city && (l.city ?? '').toLowerCase() !== f.city.trim().toLowerCase()) return false;
+  return true;
+}
+
 export function Wall() {
   const search = useSearch();
   const [, navigate] = useLocation();
   const filters = readFilters(search);
-  const { site } = useApp();
+  const { site, mine } = useApp();
+  const myLetter = mine?.find((l) => l.status !== 'removed') ?? null;
 
   const [letters, setLetters] = useState<Letter[]>([]);
   const [loading, setLoading] = useState(true);
@@ -46,7 +56,12 @@ export function Wall() {
       try {
         const last = reset ? undefined : current[current.length - 1];
         const page = await api.letters(filters, last && { at: last.created_at, id: last.id });
-        setLetters(reset ? page : [...current, ...page]);
+        let next = (reset ? page : [...current, ...page]).filter((l) => !wasDeleted(l.id));
+        // Carta enviada há pouco por esta pessoa ainda pode não estar no cache
+        // do mural: mostra no topo (só no mural sem filtro ou no filtro dela).
+        const sent = reset ? recentlySent() : null;
+        if (sent && !next.some((l) => l.id === sent.id) && matches(sent, filters)) next = [sent, ...next];
+        setLetters(next);
         setDone(page.length < 30);
       } catch (err) {
         setError(err instanceof ApiError ? err.message : 'Não deu para carregar as cartas.');
@@ -102,11 +117,21 @@ export function Wall() {
               ? 'O correio do Polo Norte fechou para este Natal. Leia o que gente do mundo todo pediu este ano.'
               : 'Leia o que gente do mundo todo pediu este ano e mande a sua até 24 de dezembro.'}
           </p>
-          {!closed && (
-            <Link href="/escrever" className="button button-red button-big">
-              Escrever minha carta
+          {myLetter ? (
+            <Link
+              href={myLetter.status === 'published' ? `/carta/${myLetter.id}` : '/minhas-cartas'}
+              className="button button-light button-big"
+            >
+              Ver a minha carta
             </Link>
+          ) : (
+            !closed && (
+              <Link href="/escrever" className="button button-red button-big">
+                Escrever minha carta
+              </Link>
+            )
           )}
+          <Countdown />
         </div>
         <div className="hero-mark">
           <Postmark

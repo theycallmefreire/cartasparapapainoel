@@ -27,14 +27,15 @@ export function Layout({ children }: { children: ReactNode }) {
 }
 
 function Header() {
-  const { session, profile, askLogin, signOut, site } = useApp();
+  const { session, profile, askLogin, signOut, site, mine } = useApp();
+  const hasLetter = Boolean(mine?.some((l) => l.status !== 'removed'));
   return (
     <header className="site-header">
       <Link href="/" className="brand">
         Cartas para o Papai Noel
       </Link>
       <nav className="site-nav" aria-label="Principal">
-        {!site?.is_closed && (
+        {!site?.is_closed && !hasLetter && (
           <Link href="/escrever" className="button button-red button-small">
             Escrever carta
           </Link>
@@ -63,6 +64,7 @@ function Footer() {
     <footer className="site-footer">
       <p>Um projeto de código aberto, feito no Brasil.</p>
       <nav aria-label="Rodapé">
+        <Link href="/sobre">Sobre nós</Link>
         <Link href="/termos">Termos de uso</Link>
         <Link href="/privacidade">Privacidade</Link>
         <a href={REPO_URL} target="_blank" rel="noreferrer">

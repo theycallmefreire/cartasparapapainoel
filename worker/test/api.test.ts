@@ -183,18 +183,20 @@ describe('Escrever carta', () => {
 
   it('sem Turnstile válido: 403 e nada chega ao banco', async () => {
     turnstileOk = false;
-    const res = await send({ body: 'Oi', country: 'BR', turnstile_token: 'x' });
+    const res = await send({ title: 'Oi', body: 'Oi', country: 'BR', turnstile_token: 'x' });
     expect(res.status).toBe(403);
     expect(rpcCalls()).toHaveLength(0);
   });
 
   it('cria a carta com o continente calculado pelo país', async () => {
     rpcHandler = () => ({ body: LETTER_ID });
-    const res = await send({ body: 'Quero uma bicicleta', country: 'us', city: 'Chicago', turnstile_token: 'ok' });
+    const res = await send({ title: 'Minha bicicleta', font: 'natal', body: 'Quero uma bicicleta', country: 'us', city: 'Chicago', turnstile_token: 'ok' });
     expect(res.status).toBe(201);
     expect(await res.json()).toEqual({ id: LETTER_ID });
     expect(rpcCalls()[0].body).toMatchObject({
       p_author: USER_ID,
+      p_title: 'Minha bicicleta',
+      p_font: 'natal',
       p_country: 'US',
       p_continent: 'NA',
       p_city: 'Chicago',
@@ -204,23 +206,41 @@ describe('Escrever carta', () => {
 
   it('traduz o erro do banco para uma mensagem em português', async () => {
     rpcHandler = () => ({ status: 400, body: { code: 'P0001', message: 'CONTACT_INFO' } });
-    const res = await send({ body: 'me liga', country: 'BR', turnstile_token: 'ok' });
+    const res = await send({ title: 'Oi', body: 'me liga', country: 'BR', turnstile_token: 'ok' });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       error: 'CONTACT_INFO',
-      message: 'Não coloque links, e-mails ou telefones na carta.',
+      message: 'Não coloque links, e-mails ou telefones na carta nem no título.',
     });
+  });
+
+  it('segunda carta da mesma pessoa: 409 com aviso', async () => {
+    rpcHandler = () => ({ status: 400, body: { code: 'P0001', message: 'SEASON_LIMIT' } });
+    const res = await send({ title: 'Outra', body: 'Oi', country: 'BR', turnstile_token: 'ok' });
+    expect(res.status).toBe(409);
+  });
+
+  it('sem título: 400 e nada chega ao banco', async () => {
+    const res = await send({ title: '   ', body: 'Oi', country: 'BR', turnstile_token: 'ok' });
+    expect(res.status).toBe(400);
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('fonte desconhecida vira a padrão', async () => {
+    rpcHandler = () => ({ body: LETTER_ID });
+    await send({ title: 'Oi', font: '<script>', body: 'Oi', country: 'BR', turnstile_token: 'ok' });
+    expect(rpcCalls()[0].body.p_font).toBe('caveat');
   });
 
   it('erro desconhecido do banco não vaza detalhes', async () => {
     rpcHandler = () => ({ status: 500, body: { message: 'relation "x" does not exist' } });
-    const res = await send({ body: 'Oi', country: 'BR', turnstile_token: 'ok' });
+    const res = await send({ title: 'Oi', body: 'Oi', country: 'BR', turnstile_token: 'ok' });
     expect(res.status).toBe(502);
     expect(JSON.stringify(await res.json())).not.toContain('relation');
   });
 
   it('recusa corpo gigante', async () => {
-    const res = await send({ body: 'a'.repeat(10_000), country: 'BR', turnstile_token: 'ok' });
+    const res = await send({ title: 'Oi', body: 'a'.repeat(10_000), country: 'BR', turnstile_token: 'ok' });
     expect(res.status).toBe(413);
   });
 });
@@ -260,15 +280,152 @@ describe('Pix, voto e denúncia', () => {
   });
 });
 
+describe('Apagar a própria carta', () => {
+  const del = async (payload: object) =>
+    call(`/api/me/letters/${LETTER_ID}`, { method: 'DELETE', body: JSON.stringify(payload) }, await token());
+
+  it('sem motivo: 400 e nada chega ao banco', async () => {
+    const res = await del({ reason: '   ' });
+    expect(res.status).toBe(400);
+    expect(rpcCalls()).toHaveLength(0);
+  });
+
+  it('com motivo: apaga e manda o motivo ao banco', async () => {
+    rpcHandler = () => ({ body: true });
+    const res = await del({ reason: ' Quero escrever melhor ' });
+    expect(res.status).toBe(200);
+    const deleteCall = rpcCalls().find((c) => c.url.endsWith('/rpc/delete_my_letter'));
+    expect(deleteCall?.body).toEqual({ p_letter: LETTER_ID, p_user: USER_ID, p_reason: 'Quero escrever melhor' });
+  });
+
+  it('carta de outra pessoa ou removida: 404', async () => {
+    rpcHandler = () => ({ body: false });
+    const res = await del({ reason: 'x' });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('Cache do mural ao escrever e apagar', () => {
+  // Cache da Cloudflare de mentira, em memória.
+  let store: Map<string, Response>;
+  // Banco de mentira com estado: as cartas que existem agora.
+  let letters: Array<Record<string, unknown>>;
+  const OTHER_ID = 'b12785ad-87b9-4486-8738-d71166159922';
+  const row = (id: string, city: string | null = 'Palmas') => ({
+    id, title: 'Minha bicicleta', body: 'Quero uma bicicleta', font: 'caveat', continent: 'SA', country: 'BR',
+    city, nickname: 'gui', nice_count: 0, has_pix: false, created_at: '2026-12-19T12:00:00Z',
+  });
+
+  beforeEach(() => {
+    store = new Map();
+    vi.stubGlobal('caches', {
+      default: {
+        match: async (r: Request) => store.get(r.url)?.clone(),
+        put: async (r: Request, res: Response) => void store.set(r.url, res.clone()),
+        delete: async (r: Request) => store.delete(r.url),
+      },
+    });
+    letters = [row(LETTER_ID), row(OTHER_ID, 'Recife')];
+    rpcHandler = (fn, args) => {
+      if (fn === 'list_letters') {
+        return {
+          body: letters.filter(
+            (l) =>
+              (!args.p_country || l.country === args.p_country) &&
+              (!args.p_city || String(l.city).toLowerCase() === String(args.p_city).toLowerCase()),
+          ),
+        };
+      }
+      if (fn === 'get_letter') return { body: letters.filter((l) => l.id === args.p_id) };
+      if (fn === 'delete_my_letter') {
+        const before = letters.length;
+        letters = letters.filter((l) => l.id !== args.p_letter);
+        return { body: letters.length < before };
+      }
+      if (fn === 'create_letter') {
+        letters = [{ ...row(OTHER_ID.replace('b', 'c'), args.p_city), title: args.p_title }, ...letters];
+        return { body: OTHER_ID.replace('b', 'c') };
+      }
+      return { body: null };
+    };
+  });
+
+  const ids = async (path: string) => ((await (await call(path)).json()) as Array<{ id: string }>).map((l) => l.id);
+  const del = async (id: string, reason = 'quero escrever de novo') =>
+    call(`/api/me/letters/${id}`, { method: 'DELETE', body: JSON.stringify({ reason }) }, await token());
+  const rpcCount = (fn: string) => rpcCalls().filter((c) => c.url.endsWith(`/rpc/${fn}`)).length;
+
+  it('segunda leitura do mural vem do cache, e o navegador não guarda cópia', async () => {
+    const first = await call('/api/letters');
+    await call('/api/letters');
+    expect(rpcCount('list_letters')).toBe(1);
+    expect(first.headers.get('Cache-Control')).toBe('no-cache');
+    expect((await call('/api/letters')).headers.get('Cache-Control')).toBe('no-cache');
+  });
+
+  it('apagar tira a carta do mural na hora, mesmo com o mural em cache', async () => {
+    expect(await ids('/api/letters')).toEqual([LETTER_ID, OTHER_ID]);
+    expect((await call(`/api/letters/${LETTER_ID}`)).status).toBe(200);
+
+    expect((await del(LETTER_ID)).status).toBe(200);
+
+    expect(await ids('/api/letters')).toEqual([OTHER_ID]);
+    expect((await call(`/api/letters/${LETTER_ID}`)).status).toBe(404);
+    expect((await call(`/carta/${LETTER_ID}`)).status).toBe(404);
+  });
+
+  it('apagar limpa também os murais filtrados por país e cidade', async () => {
+    expect(await ids('/api/letters?country=BR')).toContain(LETTER_ID);
+    expect(await ids('/api/letters?city=palmas')).toEqual([LETTER_ID]);
+    expect(await ids('/api/letters?country=br&city=Palmas')).toEqual([LETTER_ID]);
+    await del(LETTER_ID);
+    expect(await ids('/api/letters?country=BR')).toEqual([OTHER_ID]);
+    expect(await ids('/api/letters?city=palmas')).toEqual([]);
+    expect(await ids('/api/letters?country=br&city=Palmas')).toEqual([]);
+  });
+
+  it('apagar não mexe no cache das outras cartas', async () => {
+    await call(`/api/letters/${OTHER_ID}`);
+    await del(LETTER_ID);
+    await call(`/api/letters/${OTHER_ID}`);
+    expect(rpcCalls().filter((c) => c.url.endsWith('/rpc/get_letter') && c.body.p_id === OTHER_ID)).toHaveLength(1);
+  });
+
+  it('apagar carta que não é sua (ou já apagada): 404 e o mural continua igual', async () => {
+    await call('/api/letters');
+    rpcHandler = (fn, args) => (fn === 'delete_my_letter' ? { body: false } : fn === 'get_letter' ? { body: [row(args.p_id)] } : { body: [] });
+    expect((await del(LETTER_ID)).status).toBe(404);
+    expect(store.has('https://cartasparapapainoel.com.br/__cache/letters')).toBe(true);
+  });
+
+  it('apagar duas vezes: a segunda dá 404', async () => {
+    expect((await del(LETTER_ID)).status).toBe(200);
+    expect((await del(LETTER_ID)).status).toBe(404);
+  });
+
+  it('escrever uma carta faz ela aparecer no mural na hora', async () => {
+    expect(await ids('/api/letters')).toHaveLength(2);
+    await ids('/api/letters?country=BR');
+    const res = await call(
+      '/api/letters',
+      { method: 'POST', body: JSON.stringify({ title: 'Nova', body: 'Oi', country: 'BR', city: 'Palmas', turnstile_token: 'ok' }) },
+      await token(),
+    );
+    expect(res.status).toBe(201);
+    expect(await ids('/api/letters')).toHaveLength(3);
+    expect(await ids('/api/letters?country=BR')).toHaveLength(3);
+  });
+});
+
 describe('Página /carta/<id>', () => {
   it('escreve a prévia com o texto da carta escapado', async () => {
     rpcHandler = () => ({
-      body: [{ id: LETTER_ID, body: 'Quero <b>um</b> "trenó"', country: 'BR', city: 'Palmas', nickname: 'gui', nice_count: 2 }],
+      body: [{ id: LETTER_ID, title: 'Meu <i>trenó</i>', body: 'Quero <b>um</b> "trenó"', font: 'caveat', country: 'BR', city: 'Palmas', nickname: 'gui', nice_count: 2 }],
     });
     const res = await call(`/carta/${LETTER_ID}`);
     expect(res.status).toBe(200);
     const html = await res.text();
-    expect(html).toContain('<title>Carta de @gui, Palmas, Brasil para o Papai Noel</title>');
+    expect(html).toContain('<title>Meu &lt;i&gt;trenó&lt;/i&gt;: carta de @gui, Palmas, Brasil para o Papai Noel</title>');
     expect(html).toContain('content="Quero &lt;b&gt;um&lt;/b&gt; &quot;trenó&quot;"');
     expect(html).not.toContain('<b>um</b>');
     expect(html).toContain(`content="https://cartasparapapainoel.com.br/carta/${LETTER_ID}"`);

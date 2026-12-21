@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useSearch } from 'wouter';
-import { ReportDialog, ShareButtons } from '../components/Dialogs';
+import { DeleteLetterDialog, ReportDialog, ShareButtons } from '../components/Dialogs';
 import { PageTitle } from '../components/Layout';
+import { GiftNote } from '../components/GiftNote';
 import { NiceButton } from '../components/LetterCard';
 import { Postmark } from '../components/Postmark';
 import { ApiError, api, type Letter } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { fontClass } from '../lib/fonts';
+import { forgetSent, rememberSent, wasDeleted } from '../lib/just-sent';
 import { countryName } from '../lib/places';
 import { niceLine, santaReply } from '../lib/santa';
 import { useLetterActions } from '../lib/use-actions';
@@ -19,12 +22,16 @@ export function LetterPage({ id }: { id: string }) {
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reporting, setReporting] = useState(false);
-  const [isMine, setIsMine] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let stop = false;
     setLetter(null);
     setMissing(false);
+    if (wasDeleted(id)) {
+      setMissing(true);
+      return;
+    }
     api
       .letter(id)
       .then((l) => !stop && setLetter(l))
@@ -39,13 +46,8 @@ export function LetterPage({ id }: { id: string }) {
   }, [id]);
 
   // A carta é da pessoa logada? (para mostrar a resposta do Papai Noel)
-  useEffect(() => {
-    if (!session) return setIsMine(false);
-    api
-      .myLetters()
-      .then((mine) => setIsMine(mine.some((m) => m.id === id)))
-      .catch(() => setIsMine(false));
-  }, [session, id]);
+  const { mine } = useApp();
+  const isMine = Boolean(mine?.some((m) => m.id === id));
 
   const setCount = useCallback((_: string, count: number) => setLetter((l) => (l ? { ...l, nice_count: count } : l)), []);
   const actions = useLetterActions(setCount);
@@ -62,7 +64,16 @@ export function LetterPage({ id }: { id: string }) {
     if (pending === 'pix' && letter.has_pix) actions.pix(letter);
   }, [pending, letter, session, profile?.nickname, id, navigate, actions]);
 
-  if (missing) return <NotFound what="carta" />;
+  // Acabou de enviar: guarda a carta para o mural mostrá-la mesmo antes do cache renovar.
+  const sentParam = params.get('enviada') === '1';
+  useEffect(() => {
+    if (sentParam && letter) rememberSent(letter);
+  }, [sentParam, letter]);
+
+  if (missing) {
+    forgetSent();
+    return <NotFound what="carta" />;
+  }
   if (error) return <p className="error page-message">{error}</p>;
   if (!letter) return <p className="loading page-message">Abrindo a carta…</p>;
 
@@ -72,19 +83,31 @@ export function LetterPage({ id }: { id: string }) {
 
   return (
     <article className="letter-page">
-      <PageTitle title={`Carta de @${letter.nickname}`} />
+      <PageTitle title={`${letter.title}: carta de @${letter.nickname}`} />
       {justSent && (
         <div className="sent-note" role="status">
+          <button
+            type="button"
+            className="close-x"
+            aria-label="Fechar aviso"
+            onClick={() => navigate(`/carta/${letter.id}`, { replace: true })}
+          >
+            <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+              <path d="M2 2l8 8M10 2l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
           <h2>Sua carta foi enviada</h2>
           <p>Ela já está no mural. Compartilhe para mais gente escrever a sua.</p>
           <ShareButtons letterId={letter.id} nickname={letter.nickname} />
         </div>
       )}
+      {isMine && !site?.is_christmas && <GiftNote sent />}
 
-      <div className="paper">
+      <div className={`paper ${fontClass(letter.font)}`}>
         <div className="paper-mark">
           <Postmark city={letter.city} country={letter.country} date={letter.created_at} size={96} />
         </div>
+        <h1 className="letter-title">{letter.title}</h1>
         <p className="handwriting letter-body">{letter.body}</p>
         <p className="signature">
           @{letter.nickname}
@@ -123,6 +146,11 @@ export function LetterPage({ id }: { id: string }) {
 
       <p className="letter-footer">
         <Link href="/">Voltar ao mural</Link>
+        {isMine && (
+          <button type="button" className="text-button quiet" onClick={() => setDeleting(true)}>
+            Apagar minha carta
+          </button>
+        )}
         {!isMine && !closed && (
           <button
             type="button"
@@ -135,6 +163,7 @@ export function LetterPage({ id }: { id: string }) {
       </p>
 
       <ReportDialog letterId={reporting ? letter.id : null} onClose={() => setReporting(false)} />
+      <DeleteLetterDialog letterId={deleting ? letter.id : null} onClose={() => setDeleting(false)} />
       {actions.dialogs}
     </article>
   );
